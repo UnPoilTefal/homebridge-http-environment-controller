@@ -43,9 +43,25 @@ npm install -g homebridge-http-environment-controller
 ```json
 {
   "temperature": 24.5,
-  "humidity": 45.2
+  "humidity": 45.2,
+  "faults": []
 }
 ```
+
+`faults` est facultatif.
+
+### Pannes de capteurs
+
+La dernière valeur valide est conservée et le service passe en inactif (`StatusActive = false`) :
+
+| Réponse | Température | Humidité |
+|---|---|---|
+| `faults` est un tableau non vide | inactive | inactive |
+| `temperature` n'est pas un nombre (`null`, absente, chaîne) | inactive | inactive |
+| `humidity` seule n'est pas un nombre | active | inactive |
+| Code HTTP hors 2xx, station injoignable, réponse illisible | inactive | inactive |
+
+Le retour à une réponse normale réactive les services. Tant qu'aucune valeur valide n'a été reçue depuis le démarrage de Homebridge, la lecture de la valeur renvoie une erreur de communication HomeKit au lieu d'un `0`.
 
 ### Exemple de configuration
 
@@ -98,9 +114,12 @@ Comportements :
 {
   "mode": "auto",
   "speed_pct": 42,
-  "temperature": 34.1
+  "temperature": 34.1,
+  "failsafe": false
 }
 ```
+
+`failsafe` est facultatif : quand il passe à `true`, un avertissement est écrit dans le journal Homebridge.
 
 ### Exemple de configuration
 
