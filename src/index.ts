@@ -79,6 +79,7 @@ class HttpTemperatureHumidityAccessory implements AccessoryPlugin {
   private readonly temperatureService: Service;
   private readonly humidityService: Service;
   private readonly informationService: Service;
+  private humidityFault = false;
 
   constructor(log: Logging, config: AccessoryConfig) {
     this.log = log;
@@ -172,6 +173,11 @@ class HttpTemperatureHumidityAccessory implements AccessoryPlugin {
           this.accessoryState.humidity = data.humidity;
           humidityActive = true;
         }
+        // Signalé une fois, au début de la panne
+        if (!humidityActive && !this.humidityFault && this.disableHumidity !== true) {
+          this.log.warn(`Humidité invalide : humidity=${JSON.stringify(data.humidity)}`);
+        }
+        this.humidityFault = !humidityActive;
       } else {
         this.log.warn(`Capteurs en panne : temperature=${JSON.stringify(data.temperature)}, faults=${JSON.stringify(data.faults)}`);
       }

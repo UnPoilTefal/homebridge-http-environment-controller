@@ -52,14 +52,14 @@ async function polled(route) {
   await sleep(20);
 }
 
-async function start(type, body, status = 200) {
+async function start(type, body, status = 200, config = {}) {
   const path = `/${routes.size}`;
   const route = { body, status, hits: 0 };
   routes.set(path, route);
   const logs = [];
   const log = (message) => logs.push(message);
   log.info = log.warn = log.error = log;
-  const services = new accessories[type](log, { name: 'Essai', url: base + path, refresh: REFRESH_S }).getServices();
+  const services = new accessories[type](log, { name: 'Essai', url: base + path, refresh: REFRESH_S, ...config }).getServices();
   await polled(route);
   return { route, services, logs };
 }
@@ -92,7 +92,8 @@ async function sensor(body, status) {
       accessory.route.status = nextStatus;
       await polled(accessory.route);
     },
-    // Valeurs en cache, telles que poussées vers HomeKit par le rafraîchissement
+    // Valeurs en cache, telles que poussées vers HomeKit par le rafraîchissement.
+    // À vérifier avant read() : une lecture remplit ce même cache.
     pushed: () => ({
       temperature: temperature.getCharacteristic(Characteristic.CurrentTemperature).value,
       humidity: humidity.getCharacteristic(Characteristic.CurrentRelativeHumidity).value,
@@ -115,8 +116,8 @@ const INACTIVE = { temperature: 24.5, humidity: 45, temperatureActive: false, hu
 for (const [label, body] of [['faults absent', OK], ['faults vide', { ...OK, faults: [] }]]) {
   test(`nominal, ${label} : valeurs publiées, services actifs`, async () => {
     const s = await sensor(body);
-    assert.deepEqual(await s.read(), NOMINAL);
     assert.deepEqual(s.pushed(), NOMINAL);
+    assert.deepEqual(await s.read(), NOMINAL);
     await s.set({ ...body, temperature: -3, humidity: 80 });
     assert.deepEqual(s.pushed(), { ...NOMINAL, temperature: -3, humidity: 80 });
   });
@@ -134,14 +135,14 @@ for (const [label, body, status] of [
   test(`panne, ${label} : inactif, dernière valeur gardée, puis rétablissement`, async () => {
     const s = await sensor(OK);
     await s.set(body, status);
-    assert.deepEqual(await s.read(), INACTIVE);
     assert.deepEqual(s.pushed(), INACTIVE);
+    assert.deepEqual(await s.read(), INACTIVE);
     assert.deepEqual(s.published.filter((value) => value !== 24.5 && value !== 45), []);
 
     await s.set({ temperature: 22, humidity: 40, faults: [] });
     const recovered = { temperature: 22, humidity: 40, temperatureActive: true, humidityActive: true };
-    assert.deepEqual(await s.read(), recovered);
     assert.deepEqual(s.pushed(), recovered);
+    assert.deepEqual(await s.read(), recovered);
   });
 }
 
@@ -149,8 +150,27 @@ test('humidity seule invalide : température active et à jour, humidité inacti
   const s = await sensor(OK);
   await s.set({ temperature: 30, humidity: null });
   const expected = { temperature: 30, humidity: 45, temperatureActive: true, humidityActive: false };
-  assert.deepEqual(await s.read(), expected);
   assert.deepEqual(s.pushed(), expected);
+  assert.deepEqual(await s.read(), expected);
+});
+
+test('humidity seule invalide : une ligne dans le journal, pas une par relevé', async () => {
+  const s = await sensor(OK);
+  const lines = () => s.logs.filter((line) => line.includes('humidity=')).length;
+  assert.equal(lines(), 0);
+  await s.set({ temperature: 30, humidity: null });
+  await polled(s.route);
+  assert.equal(lines(), 1);
+
+  // Nouvelle panne après un rétablissement : de nouveau signalée
+  await s.set(OK);
+  await s.set({ temperature: 30 });
+  assert.equal(lines(), 2);
+});
+
+test('disableHumidity, humidity absente : rien dans le journal', async () => {
+  const s = await start('HttpTemperatureHumiditySensor', { temperature: 24.5 }, 200, { disableHumidity: true });
+  assert.deepEqual(s.logs.filter((line) => line.includes('humidity=')), []);
 });
 
 test('panne dès le premier relevé : erreur à la lecture, aucune valeur publiée, puis rétablissement', async () => {
@@ -162,8 +182,8 @@ test('panne dès le premier relevé : erreur à la lecture, aucune valeur publi�
   assert.deepEqual(s.published, []);
 
   await s.set(OK);
-  assert.deepEqual(await s.read(), NOMINAL);
   assert.deepEqual(s.pushed(), NOMINAL);
+  assert.deepEqual(await s.read(), NOMINAL);
 });
 
 test('ventilateur : failsafe écrit une fois dans le journal, mode inchangé', async () => {

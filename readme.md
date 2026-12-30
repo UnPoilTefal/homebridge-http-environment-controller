@@ -63,6 +63,10 @@ La dernière valeur valide est conservée et le service passe en inactif (`Statu
 
 Le retour à une réponse normale réactive les services. Tant qu'aucune valeur valide n'a été reçue depuis le démarrage de Homebridge, la lecture de la valeur renvoie une erreur de communication HomeKit au lieu d'un `0`.
 
+Quand `humidity` seule devient invalide, une ligne est écrite dans le journal Homebridge, une seule fois jusqu'à son rétablissement.
+
+**Limite** : le délai de 5 s ne couvre que l'attente du début de la réponse (code et en-têtes). Si la station répond 2xx puis ne termine jamais le corps, le relevé n'aboutit pas : les services ne passent pas en inactif, ils gardent leur état précédent, et les connexions ouvertes s'accumulent.
+
 ### Exemple de configuration
 
 ```json
