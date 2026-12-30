@@ -31,15 +31,24 @@ export default (api: API) => {
 
 const FETCH_TIMEOUT_MS = 5000;
 
-async function fetchJSON<T>(url: string, init: RequestInit = {}): Promise<T> {
+async function fetchJSON<T>(url: string, init: RequestInit = {}, requireOk = false): Promise<T> {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(url, { ...init, signal: ac.signal });
+    if (requireOk && !res.ok) {
+      res.body?.resume(); // libère la connexion sans lire le corps
+      throw new Error(`HTTP ${res.status}`);
+    }
     return res.json() as Promise<T>;
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Ni null, ni absent, ni chaîne, ni NaN / Infinity
+function isFiniteNumber(value: unknown): value is number {
+  return Number.isFinite(value);
 }
 
 // ---------------------------------------------------------------------------
@@ -56,11 +65,16 @@ class HttpTemperatureHumidityAccessory implements AccessoryPlugin {
   private readonly disableHumidity: boolean;
   private readonly refresh_interval: number;
 
-  private accessoryState = {
-    temperature: 0,
-    humidity: 0,
-    statusActive: false,
-  };
+  // Dernières valeurs valides ; undefined tant qu'aucune n'a été reçue
+  private accessoryState: {
+    temperature?: number;
+    humidity?: number;
+    temperatureActive: boolean;
+    humidityActive: boolean;
+  } = {
+      temperatureActive: false,
+      humidityActive: false,
+    };
 
   private readonly temperatureService: Service;
   private readonly humidityService: Service;
@@ -82,7 +96,7 @@ class HttpTemperatureHumidityAccessory implements AccessoryPlugin {
       .onGet(this.getCurrentTemperature.bind(this));
     this.temperatureService
       .getCharacteristic(hap.Characteristic.StatusActive)
-      .onGet(this.getStatusActive.bind(this));
+      .onGet(this.getTemperatureActive.bind(this));
 
     this.humidityService = new hap.Service.HumiditySensor('Humidity');
     if (this.disableHumidity !== true) {
@@ -91,7 +105,7 @@ class HttpTemperatureHumidityAccessory implements AccessoryPlugin {
         .onGet(this.getCurrentRelativeHumidity.bind(this));
       this.humidityService
         .getCharacteristic(hap.Characteristic.StatusActive)
-        .onGet(this.getStatusActive.bind(this));
+        .onGet(this.getHumidityActive.bind(this));
     }
 
     this.informationService = new hap.Service.AccessoryInformation()
@@ -101,11 +115,16 @@ class HttpTemperatureHumidityAccessory implements AccessoryPlugin {
 
     setInterval(() => {
       this.updateAllStates().then(() => {
-        this.temperatureService.updateCharacteristic(hap.Characteristic.CurrentTemperature, this.accessoryState.temperature);
-        this.temperatureService.updateCharacteristic(hap.Characteristic.StatusActive, this.accessoryState.statusActive);
+        const { temperature, humidity, temperatureActive, humidityActive } = this.accessoryState;
+        if (temperature !== undefined) {
+          this.temperatureService.updateCharacteristic(hap.Characteristic.CurrentTemperature, temperature);
+        }
+        this.temperatureService.updateCharacteristic(hap.Characteristic.StatusActive, temperatureActive);
         if (this.disableHumidity !== true) {
-          this.humidityService.updateCharacteristic(hap.Characteristic.CurrentRelativeHumidity, this.accessoryState.humidity);
-          this.humidityService.updateCharacteristic(hap.Characteristic.StatusActive, this.accessoryState.statusActive);
+          if (humidity !== undefined) {
+            this.humidityService.updateCharacteristic(hap.Characteristic.CurrentRelativeHumidity, humidity);
+          }
+          this.humidityService.updateCharacteristic(hap.Characteristic.StatusActive, humidityActive);
         }
       });
     }, this.refresh_interval * 1000);
@@ -125,29 +144,51 @@ class HttpTemperatureHumidityAccessory implements AccessoryPlugin {
   }
 
   getCurrentTemperature(): number {
-    return this.accessoryState.temperature;
+    return this.requireReading(this.accessoryState.temperature);
   }
 
   getCurrentRelativeHumidity(): number {
-    return this.accessoryState.humidity;
+    return this.requireReading(this.accessoryState.humidity);
   }
 
-  getStatusActive(): boolean {
-    return this.accessoryState.statusActive;
+  getTemperatureActive(): boolean {
+    return this.accessoryState.temperatureActive;
+  }
+
+  getHumidityActive(): boolean {
+    return this.accessoryState.humidityActive;
   }
 
   async updateAllStates(): Promise<boolean> {
-    let updated = false;
+    let temperatureActive = false;
+    let humidityActive = false;
     try {
-      const data = await fetchJSON<WeatherStatus>(this.url);
-      this.accessoryState.temperature = data.temperature;
-      this.accessoryState.humidity = data.humidity;
-      updated = true;
+      const data = await fetchJSON<WeatherStatus>(this.url, {}, true);
+      const faults = Array.isArray(data.faults) ? data.faults : [];
+      if (faults.length === 0 && isFiniteNumber(data.temperature)) {
+        this.accessoryState.temperature = data.temperature;
+        temperatureActive = true;
+        if (isFiniteNumber(data.humidity)) {
+          this.accessoryState.humidity = data.humidity;
+          humidityActive = true;
+        }
+      } else {
+        this.log.warn(`Capteurs en panne : temperature=${JSON.stringify(data.temperature)}, faults=${JSON.stringify(data.faults)}`);
+      }
     } catch (e) {
       this.log('updateAllStates error: ' + e);
     }
-    this.accessoryState.statusActive = updated;
-    return updated;
+    this.accessoryState.temperatureActive = temperatureActive;
+    this.accessoryState.humidityActive = humidityActive;
+    return temperatureActive;
+  }
+
+  // Sans aucune valeur valide, répondre une erreur plutôt qu'un 0 inventé
+  private requireReading(value: number | undefined): number {
+    if (value === undefined) {
+      throw new hap.HapStatusError(hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+    return value;
   }
 }
 
@@ -169,6 +210,7 @@ class HttpFanControllerAccessory implements AccessoryPlugin {
 
   private readonly fanService: Service;
   private readonly informationService: Service;
+  private failsafe = false;
 
   constructor(log: Logging, config: AccessoryConfig) {
     this.log = log;
@@ -260,6 +302,12 @@ class HttpFanControllerAccessory implements AccessoryPlugin {
     try {
       const data = await fetchJSON<FanStatus>(this.url);
 
+      const failsafe = data.failsafe === true;
+      if (failsafe && !this.failsafe) {
+        this.log.warn('Ventilateur en mode de secours (failsafe) signalé par la station');
+      }
+      this.failsafe = failsafe;
+
       this.state.targetFanState = data.mode === 'auto'
         ? hap.Characteristic.TargetFanState.AUTO
         : hap.Characteristic.TargetFanState.MANUAL;
@@ -282,12 +330,15 @@ class HttpFanControllerAccessory implements AccessoryPlugin {
 // ---------------------------------------------------------------------------
 
 interface WeatherStatus {
-  readonly temperature: number;
-  readonly humidity: number;
+  // null quand la station ne peut pas mesurer
+  readonly temperature: number | null;
+  readonly humidity: number | null;
+  readonly faults?: string[];
 }
 
 interface FanStatus {
   readonly mode: 'auto' | 'manual';
   readonly speed_pct: number;
-  readonly temperature: number;
+  readonly temperature: number | null;
+  readonly failsafe?: boolean;
 }
