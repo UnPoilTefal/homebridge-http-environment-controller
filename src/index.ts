@@ -26,7 +26,7 @@ export default (api: API) => {
 };
 
 // ---------------------------------------------------------------------------
-// HTTP helper — fetch with 5s timeout
+// HTTP helper — fetch with 5s timeout, body included
 // ---------------------------------------------------------------------------
 
 const FETCH_TIMEOUT_MS = 5000;
@@ -37,10 +37,12 @@ async function fetchJSON<T>(url: string, init: RequestInit = {}, requireOk = fal
   try {
     const res = await fetch(url, { ...init, signal: ac.signal });
     if (requireOk && !res.ok) {
-      res.body?.resume(); // libère la connexion sans lire le corps
+      // Vide le corps pour libérer la connexion ; le délai coupe s'il ne se termine pas
+      await res.arrayBuffer().catch(() => undefined);
       throw new Error(`HTTP ${res.status}`);
     }
-    return res.json() as Promise<T>;
+    // `await` indispensable : le minuteur doit rester armé pendant la lecture du corps
+    return await res.json() as T;
   } finally {
     clearTimeout(timer);
   }
