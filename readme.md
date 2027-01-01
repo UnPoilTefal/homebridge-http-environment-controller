@@ -65,7 +65,7 @@ Le retour à une réponse normale réactive les services. Tant qu'aucune valeur 
 
 Quand `humidity` seule devient invalide, une ligne est écrite dans le journal Homebridge, une seule fois jusqu'à son rétablissement.
 
-**Limite** : le délai de 5 s ne couvre que l'attente du début de la réponse (code et en-têtes). Si la station répond 2xx puis ne termine jamais le corps, le relevé n'aboutit pas : les services ne passent pas en inactif, ils gardent leur état précédent, et les connexions ouvertes s'accumulent.
+Chaque requête (capteurs comme ventilateur) a 5 s pour aboutir, corps compris. Passé ce délai, la connexion est coupée et la requête compte comme un échec, y compris quand la station a commencé à répondre sans jamais terminer.
 
 ### Exemple de configuration
 
